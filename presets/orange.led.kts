@@ -1,3 +1,5 @@
+import java.awt.color.ColorSpace
+
 meta {
     title = "Orange?"
 
@@ -17,6 +19,10 @@ segments {
 
 lights {
     eachSegment {
-        Color.ORANGE
+        blend(
+            Color.decode("#FFBF00"),
+            Color.BLACK,
+            0.4
+        )
     }
 }

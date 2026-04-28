@@ -1,4 +1,4 @@
-package coffee.cypher.wledcontroller.util
+package coffee.cypher.wledcontroller.script
 
 import java.awt.Color
 import java.awt.color.ColorSpace
@@ -76,3 +76,6 @@ object OklabColorSpace : ColorSpace(TYPE_Lab, 3) {
         )
     }
 }
+
+fun PresetScriptScope.MetaScope.mainDevice(config: PresetScriptScope.DeviceScope.() -> Unit = {}) =
+    device("Main", config)

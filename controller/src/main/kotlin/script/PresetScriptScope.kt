@@ -5,81 +5,81 @@ import coffee.cypher.wledcontroller.ddp.device.DDPDevice
 import java.awt.Color
 import java.io.File
 import java.net.InetSocketAddress
+import java.security.MessageDigest
 import kotlin.math.*
-import kotlin.script.experimental.annotations.KotlinScript
-import kotlin.script.experimental.api.implicitReceivers
-import kotlin.script.experimental.api.valueOrThrow
+import kotlin.script.experimental.api.*
+import kotlin.script.experimental.host.ScriptingHostConfiguration
 import kotlin.script.experimental.host.toScriptSource
+import kotlin.script.experimental.jvm.compilationCache
+import kotlin.script.experimental.jvm.jvm
 import kotlin.script.experimental.jvmhost.BasicJvmScriptingHost
+import kotlin.script.experimental.jvmhost.CompiledScriptJarsCache
 import kotlin.time.DurationUnit
 import kotlin.time.DurationUnit.*
 import kotlin.time.TimeSource
 
-@DslMarker
-@Target(AnnotationTarget.CLASS, AnnotationTarget.TYPE)
-annotation class PresetScope
+const val PRESET = "purple"
 
-@KotlinScript(
-    fileExtension = "led.kts",
-    compilationConfiguration = PresetScriptConfiguration::class,
-)
-abstract class PresetScript
-
-@PresetScope
-class PresetScriptScope {
-    internal var title: String? = null
-    internal val deviceParameters = mutableMapOf<String, LEDDeviceParameter>()
-    internal val description = DescriptionScope()
-    internal val timing = TimingScope()
+class PresetScriptScopeImpl : PresetScriptScope {
+    internal val meta = MetaScopeImpl()
     internal var segmentConfig: (SegmentConfigScope.() -> Unit)? = null
     internal var lightConfig: (LightConfigScope.() -> Unit)? = null
-    internal var dynamicSegments = false
 
-    @PresetScope
-    inner class DescriptionScope {
-        var title by this@PresetScriptScope::title
+    class MetaScopeImpl : PresetScriptScope.MetaScope {
+        override var title: String? = null
+        internal var dynamicSegments = false
+        internal val timing = TimingScopeImpl()
+        internal val deviceParameters = mutableMapOf<String, LEDDeviceParameter>()
 
-        fun device(name: String, config: DeviceScope.() -> Unit) {
-            val scope = DeviceScope().apply(config)
-            this@PresetScriptScope.deviceParameters[name] =
+        override fun device(name: String, config: PresetScriptScope.DeviceScope.() -> Unit) {
+            val scope = DeviceScopeImpl().apply(config)
+            deviceParameters[name] =
                 LEDDeviceParameter(name, scope.minLength, scope.minHeight, scope.description)
         }
 
-        fun timing(config: TimingScope.() -> Unit) = this@PresetScriptScope.timing.apply(config)
+        override fun timing(config: PresetScriptScope.TimingScope.() -> Unit) {
+            timing.apply(config)
+        }
 
-        fun dynamicSegments() {
-            this@PresetScriptScope.dynamicSegments = true
+        override fun dynamicSegments() {
+            dynamicSegments = true
         }
     }
 
-    data class DeviceScope(var minLength: Int = 1, var minHeight: Int = 1, var description: String? = null)
+    data class DeviceScopeImpl(
+        override var minLength: Int = 1,
+        override var minHeight: Int = 1,
+        override var description: String? = null,
+    ) : PresetScriptScope.DeviceScope
 
-    @PresetScope
-    data class TimingScope(var updateRate: Int = 2, var timestampUnit: DurationUnit = MILLISECONDS)
+    data class TimingScopeImpl(
+        override var refreshRate: Int = 2,
+        override var timestampUnit: DurationUnit = MILLISECONDS,
+    ) : PresetScriptScope.TimingScope
 
-    fun meta(config: DescriptionScope.() -> Unit) = description.apply(config)
+    override fun meta(config: PresetScriptScope.MetaScope.() -> Unit) {
+        meta.apply(config)
+    }
 
-    fun segments(config: SegmentConfigScope.() -> Unit) {
+    override fun segments(config: SegmentConfigScope.() -> Unit) {
         segmentConfig = config
     }
 
-    fun lights(config: LightConfigScope.() -> Unit) {
+    override fun lights(config: LightConfigScope.() -> Unit) {
         lightConfig = config
     }
 }
 
-@PresetScope
-class SegmentConfigScope(private val devices: Map<String, LEDDevice>) {
+class SegmentConfigScopeImpl(private val devices: Map<String, LEDDevice>) : SegmentConfigScope {
     internal val segmentAssignments = mutableMapOf<String, MutableMap<Pair<Int, Int>, Any>>()
-    var time: Long = 0
-        internal set
+    override var time: Long = 0
 
-    fun device(name: String, config: LEDDevice.() -> Unit) =
+    override fun device(name: String, config: LEDDevice.() -> Unit) =
         devices.getValue(name).apply(config)
 
-    fun eachDevice(config: LEDDevice.() -> Unit) = devices.values.forEach(config)
+    override fun eachDevice(config: LEDDevice.() -> Unit) = devices.values.forEach(config)
 
-    fun LEDDevice.groupBy(selector: LED.() -> Any?) {
+    override fun LEDDevice.groupBy(selector: LED.() -> Any?) {
         (0..<length).forEach { x ->
             (0..<height).forEach { y ->
                 val key = selector(LED(x, y))
@@ -103,13 +103,11 @@ class SegmentConfigScope(private val devices: Map<String, LEDDevice>) {
     }
 }
 
-@PresetScope
-class LightConfigScope(internal var segments: Map<Any, Map<String, List<Pair<Int, Int>>>>) {
+class LightConfigScopeImpl(internal var segments: Map<Any, Map<String, List<Pair<Int, Int>>>>) : LightConfigScope {
     internal val colorAssignments = mutableMapOf<String, MutableMap<Pair<Int, Int>, Color>>()
-    var time: Long = 0
-        internal set
+    override var time: Long = 0
 
-    fun segment(segment: Any, config: SegmentedLED.() -> Color) {
+    override fun segment(segment: Any, config: SegmentedLED.() -> Color) {
         segments.getValue(segment).forEach { (device, leds) ->
             val firstLed = leds.minWith(compareBy({ it.second }, { it.first })).let { LED(it.first, it.second) }
             val lastLed = leds.maxWith(compareBy({ it.second }, { it.first })).let { LED(it.first, it.second) }
@@ -121,34 +119,39 @@ class LightConfigScope(internal var segments: Map<Any, Map<String, List<Pair<Int
         }
     }
 
-    fun eachSegment(config: SegmentedLED.() -> Color) = segments.keys.forEach { segment(it, config) }
+    override fun eachSegment(config: SegmentedLED.() -> Color) = segments.keys.forEach { segment(it, config) }
 }
 
-open class LED(val x: Int, val y: Int)
-class SegmentedLED(val segment: Any, val first: LED, val last: LED, x: Int, y: Int) : LED(x, y)
-
-data class LEDDeviceParameter(val deviceName: String, val minLength: Int, val minHeight: Int, val description: String?)
-data class LEDDevice(val deviceName: String, val length: Int, val height: Int)
 
 fun main() {
-    val preset = PresetScriptScope()
+    val preset = PresetScriptScopeImpl()
 
-    BasicJvmScriptingHost().evalWithTemplate<PresetScript>(
-        File("presets/bi2.led.kts").toScriptSource(),
+    BasicJvmScriptingHost(ScriptingHostConfiguration {
+        jvm {
+            compilationCache(CompiledScriptJarsCache { script, _ ->
+                val digest = MessageDigest.getInstance("SHA-1")
+                digest.reset()
+                digest.update(script.text.toByteArray())
+
+                val sha1 = digest.digest().joinToString(separator = "") { it.toUByte().toString(16) }
+
+                File("cache/${sha1.take(32)}.jar")
+            })
+        }
+    }).evalWithTemplate<PresetScript>(
+        File("presets/$PRESET.led.kts").toScriptSource(),
         evaluation = {
             implicitReceivers(preset)
         }
     ).valueOrThrow()
 
-    println("a")
-
     val boundDdpDevices = mapOf(
-        preset.deviceParameters.keys.first() to DDPDevice.Strip(120, InetSocketAddress("wled-2.local", 4048))
+        preset.meta.deviceParameters.keys.first() to DDPDevice.Strip(120, InetSocketAddress("wled-2.local", 4048))
     )
 
     val connections = boundDdpDevices.mapValues { it.value.connect() }
 
-    val segmentScope = SegmentConfigScope(
+    val segmentScope = SegmentConfigScopeImpl(
         boundDdpDevices.mapValues { LEDDevice(it.key, it.value.length, 1) }
     ).apply(preset.segmentConfig!!)
 
@@ -160,14 +163,14 @@ fun main() {
         .mapValues { it.value.map(Pair<Any, Triple<String, Int, Int>>::second) }
         .mapValues { it.value.groupBy { it.first }.mapValues { it.value.map { it.second to it.third } } }
 
-    val lightConfigScope = LightConfigScope(segments)
+    val lightConfigScope = LightConfigScopeImpl(segments)
 
     val timeSource = TimeSource.Monotonic
     val presetStart = timeSource.markNow()
 
     while (true) {
-        if (preset.dynamicSegments) {
-            segmentScope.time = timeSource.markNow().minus(presetStart).toLong(preset.timing.timestampUnit)
+        if (preset.meta.dynamicSegments) {
+            segmentScope.time = timeSource.markNow().minus(presetStart).toLong(preset.meta.timing.timestampUnit)
             segmentScope.segmentAssignments.clear()
             segmentScope.apply(preset.segmentConfig!!)
 
@@ -180,7 +183,7 @@ fun main() {
                 .mapValues { it.value.groupBy { it.first }.mapValues { it.value.map { it.second to it.third } } }
         }
 
-        lightConfigScope.time = timeSource.markNow().minus(presetStart).toLong(preset.timing.timestampUnit)
+        lightConfigScope.time = timeSource.markNow().minus(presetStart).toLong(preset.meta.timing.timestampUnit)
         lightConfigScope.colorAssignments.clear()
 
         lightConfigScope.apply(preset.lightConfig!!)
@@ -196,147 +199,6 @@ fun main() {
             connections.getValue(device).send(colors)
         }
 
-        Thread.sleep((1000.0 / preset.timing.updateRate).toLong())
+        Thread.sleep((1000.0 / preset.meta.timing.refreshRate).toLong())
     }
 }
-
-/*
-description {
-            title = "flag"
-
-            device("first") {
-                minLength = 5
-                description = "First device"
-            }
-
-            timing {
-                updateRate = 60
-                timestampUnit = MILLISECONDS
-            }
-        }
-
-        segments {
-            eachDevice {
-                val segmentLength = ceil(length / 5.0).toInt()
-                groupBy { x / segmentLength }
-            }
-        }
-
-        lights {
-            segment(0) {
-                Color(91, 206, 250)
-            }
-            segment(1) {
-                Color(245, 169, 184)
-            }
-            segment(2) {
-                Color.WHITE
-            }
-            segment(3) {
-                Color(245, 169, 184)
-            }
-            segment(4) {
-                Color(91, 206, 250)
-            }
-        }
- */
-
-/*
-meta {
-            title = "Christmas"
-
-            device("first") {
-                minLength = 8
-                description = "First device"
-            }
-
-            timing {
-                updateRate = 60
-                timestampUnit = MILLISECONDS
-            }
-        }
-
-        segments {
-            device("first") {
-                groupBy { x / 2 % 4 } // 4 groups of 2, repeating
-            }
-        }
-
-        lights {
-            val offset = (time / 500).toInt() % 4
-            val colors = listOf(Color.RED, Color.GREEN, Color.YELLOW, Color.BLUE)
-
-            for (s in 0..<4) {
-                segment(s) {
-                    colors[(s + offset) % 4]
-                }
-            }
-        }
-
-
-
-        meta {
-            title = "Bi Lighting (Bad)"
-
-            device("first") {
-                minLength = 4
-                description = "First device"
-            }
-
-            timing {
-                updateRate = 60
-                timestampUnit = MILLISECONDS
-            }
-
-            dynamicSegments()
-        }
-
-        segments {
-            device("first") {
-                val offset = length * time / 20_000
-                val segmentLength = length / 8
-
-
-                groupBy {
-                    val offsetX = (x + offset) % length
-                    val segmentX = offsetX % segmentLength
-                    val part = segmentX * 2 / segmentLength
-
-                    part.toInt() //TODO this is *not* good design. Restrict lambda return to int or string somehow?
-                }
-            }
-        }
-
-        val colorA = Color(0, 56, 168)
-        val colorB = Color.MAGENTA
-
-        lights {
-            segment(0) {
-                val segmentLength = last.x - first.x
-                val currentOffset = x - first.x
-
-                val blendSrc = currentOffset / segmentLength.toDouble()
-                val blendDst = 1 - blendSrc
-
-                val r = colorA.red * blendSrc + colorB.red * blendDst
-                val g = colorA.green * blendSrc + colorB.green * blendDst
-                val b = colorA.blue * blendSrc + colorB.blue * blendDst
-
-                Color(r.toInt(), g.toInt(), b.toInt())
-            }
-
-            segment(1) {
-                val segmentLength = last.x - first.x
-                val currentOffset = x - first.x
-
-                val blendDst = currentOffset / segmentLength.toDouble()
-                val blendSrc = 1 - blendDst
-
-                val r = colorA.red * blendSrc + colorB.red * blendDst
-                val g = colorA.green * blendSrc + colorB.green * blendDst
-                val b = colorA.blue * blendSrc + colorB.blue * blendDst
-
-                Color(r.toInt(), g.toInt(), b.toInt())
-            }
-        }
- */
